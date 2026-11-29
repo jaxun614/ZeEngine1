@@ -77,6 +77,39 @@ public sealed class NetworkManager : IDisposable
     /// <summary>A peer we have not heard from for this long is dropped with <see cref="NetDisconnectReason.Timeout"/>.</summary>
     public TimeSpan IdleTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
+    // ---- Limits that keep one misbehaving peer from hurting everyone else (set before Host/Connect)
+
+    /// <summary>Longest player name kept, in characters. Longer names are cut when they arrive.</summary>
+    public const int MaxPlayerNameLength = 32;
+
+    /// <summary>
+    /// Host only: game messages one client may send per second, on average. A client that goes over
+    /// (after using up <see cref="MessageBurst"/>) is dropped with <see cref="NetDisconnectReason.RateLimited"/>.
+    /// 0 turns the limit off. Keep-alive pings do not count. A client never limits its host.
+    /// </summary>
+    public int MaxMessagesPerSecond { get; set; } = 200;
+
+    /// <summary>Host only: how many messages a client may send in one quick burst before the rate limit bites.</summary>
+    public int MessageBurst { get; set; } = 1000;
+
+    /// <summary>
+    /// How many received messages may wait for <see cref="Update"/> across all peers. If the game
+    /// stops pumping and this fills up, the peer that overflows it is dropped. 0 turns the limit off.
+    /// </summary>
+    public int MaxQueuedMessages { get; set; } = 20000;
+
+    /// <summary>
+    /// How many connections may be in the middle of the handshake at once. Extra connections are
+    /// closed straight away. 0 turns the limit off.
+    /// </summary>
+    public int MaxPendingConnections { get; set; } = 16;
+
+    /// <summary>
+    /// The most events (messages, joins, leaves) <see cref="Update"/> delivers per call. The rest wait
+    /// for the next frame, so a flood cannot freeze one frame. 0 means no limit.
+    /// </summary>
+    public int MaxEventsPerUpdate { get; set; } = 1000;
+
     // ------------------------------------------------------------ Events (raised from Update, on the game thread)
 
     /// <summary>
@@ -94,6 +127,13 @@ public sealed class NetworkManager : IDisposable
     /// <summary>A <see cref="Connect"/> attempt did not get through. <see cref="Status"/> says why in words.</summary>
     public event Action<NetDisconnectReason> ConnectionFailed;
 
+    /// <summary>
+    /// One of your handlers (or event subscribers) threw. The exception is caught so one bad handler
+    /// cannot crash the game loop or stop the remaining messages; this tells you about it. The type is
+    /// the message type for a message handler, or null for a connection event.
+    /// </summary>
+    public event Action<Type, Exception> HandlerFailed;
+
     // ------------------------------------------------------------ State
 
     private readonly object _lock = new();
@@ -102,6 +142,7 @@ public sealed class NetworkManager : IDisposable
     private volatile Session _session;
     private int _generation;                        // bumped whenever a session starts or is stopped on purpose
     private volatile string _status = "Offline";
+    private int _queuedMessages;                    // received messages waiting in _events
 
     // Message registry and send scratch space. Game thread only.
     private readonly Dictionary<byte, MessageType> _typesById = new();
@@ -348,23 +389,31 @@ public sealed class NetworkManager : IDisposable
     /// </summary>
     public void Update()
     {
-        while (_events.TryDequeue(out NetEvent e))
+        int budget = MaxEventsPerUpdate > 0 ? MaxEventsPerUpdate : int.MaxValue;
+
+        while (budget > 0 && _events.TryDequeue(out NetEvent e))
         {
+            budget--;
+            if (e.Kind == NetEventKind.Message) Interlocked.Decrement(ref _queuedMessages);
+
             // Events from a session that has since been stopped or replaced are stale.
             if (e.SessionId != Volatile.Read(ref _generation)) continue;
 
             switch (e.Kind)
             {
                 case NetEventKind.Connected:
-                    PeerConnected?.Invoke(e.PeerId);
+                    try { PeerConnected?.Invoke(e.PeerId); }
+                    catch (Exception ex) { ReportHandlerFailure(null, ex); }
                     break;
 
                 case NetEventKind.Disconnected:
-                    PeerDisconnected?.Invoke(e.PeerId, e.Reason);
+                    try { PeerDisconnected?.Invoke(e.PeerId, e.Reason); }
+                    catch (Exception ex) { ReportHandlerFailure(null, ex); }
                     break;
 
                 case NetEventKind.ConnectFailed:
-                    ConnectionFailed?.Invoke(e.Reason);
+                    try { ConnectionFailed?.Invoke(e.Reason); }
+                    catch (Exception ex) { ReportHandlerFailure(null, ex); }
                     break;
 
                 case NetEventKind.Message:
@@ -372,6 +421,14 @@ public sealed class NetworkManager : IDisposable
                     break;
             }
         }
+    }
+
+    private void ReportHandlerFailure(Type messageType, Exception ex)
+    {
+        Debug.WriteLine($"Network: a handler{(messageType != null ? " for " + messageType.Name : "")} threw: {ex}");
+
+        try { HandlerFailed?.Invoke(messageType, ex); }
+        catch (Exception inner) { Debug.WriteLine($"Network: HandlerFailed subscriber threw: {inner.Message}"); }
     }
 
     private void Dispatch(NetEvent e)
@@ -400,8 +457,18 @@ public sealed class NetworkManager : IDisposable
             return;
         }
 
+        // One handler throwing must not stop the others, or the messages queued behind this one.
         foreach (Handler handler in type.Handlers)
-            handler.Invoke(e.PeerId, message);
+        {
+            try
+            {
+                handler.Invoke(e.PeerId, message);
+            }
+            catch (Exception ex)
+            {
+                ReportHandlerFailure(type.Type, ex);
+            }
+        }
     }
 
     // ------------------------------------------------------------ Sessions
@@ -424,6 +491,10 @@ public sealed class NetworkManager : IDisposable
                 HandshakeTimeout = HandshakeTimeout,
                 KeepAliveInterval = KeepAliveInterval,
                 IdleTimeout = IdleTimeout,
+                MaxMessagesPerSecond = MaxMessagesPerSecond,
+                MessageBurst = Math.Max(1, MessageBurst),
+                MaxQueuedMessages = MaxQueuedMessages,
+                MaxPending = MaxPendingConnections,
             };
             _session = s;
         }
@@ -481,6 +552,7 @@ public sealed class NetworkManager : IDisposable
     private void Post(Session s, NetEvent e)
     {
         e.SessionId = s.Id;
+        if (e.Kind == NetEventKind.Message) Interlocked.Increment(ref _queuedMessages);
         _events.Enqueue(e);
     }
 
@@ -493,6 +565,16 @@ public sealed class NetworkManager : IDisposable
             while (!s.Cts.IsCancellationRequested)
             {
                 TcpClient tcp = await s.Listener.AcceptTcpClientAsync(s.Cts.Token).ConfigureAwait(false);
+
+                // Too many connections still shaking hands: turn this one away without reading anything.
+                int pending = Interlocked.Increment(ref s.Pending);
+                if (s.MaxPending > 0 && pending > s.MaxPending)
+                {
+                    Interlocked.Decrement(ref s.Pending);
+                    CloseQuietly(tcp);
+                    continue;
+                }
+
                 _ = Task.Run(() => HandleIncomingAsync(s, tcp));
             }
         }
@@ -511,6 +593,15 @@ public sealed class NetworkManager : IDisposable
     private async Task HandleIncomingAsync(Session s, TcpClient tcp)
     {
         bool handedOff = false;
+        bool released = false;
+
+        void ReleasePending()
+        {
+            if (released) return;
+            released = true;
+            Interlocked.Decrement(ref s.Pending);
+        }
+
         try
         {
             tcp.NoDelay = true;
@@ -549,7 +640,7 @@ public sealed class NetworkManager : IDisposable
                 }
                 else
                 {
-                    peer = new Peer(++s.NextPeerId, tcp, stream) { Name = name };
+                    peer = new Peer(++s.NextPeerId, tcp, stream) { Name = LimitName(name) };
 
                     // The welcome goes into the outbox before the peer becomes visible to
                     // Send(), so no game message can ever overtake it.
@@ -570,6 +661,7 @@ public sealed class NetworkManager : IDisposable
             }
 
             handedOff = true;
+            ReleasePending();
             peer.Touch();
             StartWriter(s, peer);
 
@@ -585,6 +677,7 @@ public sealed class NetworkManager : IDisposable
         }
         finally
         {
+            ReleasePending();
             if (!handedOff) CloseQuietly(tcp);
         }
     }
@@ -623,7 +716,7 @@ public sealed class NetworkManager : IDisposable
             var hello = new NetWriter();
             hello.Write(NetProtocol.Version);
             hello.Write(s.GameId);
-            hello.Write(s.PlayerName);
+            hello.Write(LimitName(s.PlayerName));
             await stream.WriteAsync(NetProtocol.BuildFrame(NetProtocol.MsgHello, hello.AsSpan()), s.Cts.Token)
                         .ConfigureAwait(false);
 
@@ -652,7 +745,7 @@ public sealed class NetworkManager : IDisposable
             int myId = reader.ReadInt32();
             string hostName = reader.ReadString();
 
-            var peer = new Peer(HostPeerId, tcp, stream) { Name = hostName };
+            var peer = new Peer(HostPeerId, tcp, stream) { Name = LimitName(hostName) };
             lock (_lock)
             {
                 if (_session != s) return;   // Stop() was called while we were connecting.
@@ -700,6 +793,17 @@ public sealed class NetworkManager : IDisposable
         EndSession(s);
     }
 
+    /// <summary>Cuts a name to <see cref="MaxPlayerNameLength"/> characters without splitting an emoji in half.</summary>
+    private static string LimitName(string name)
+    {
+        name ??= string.Empty;
+        if (name.Length <= MaxPlayerNameLength) return name;
+
+        int cut = MaxPlayerNameLength;
+        if (char.IsHighSurrogate(name[cut - 1])) cut--;
+        return name.Substring(0, cut);
+    }
+
     private static string DescribeRejection(NetDisconnectReason reason) => reason switch
     {
         NetDisconnectReason.ServerFull => "The game is full.",
@@ -714,6 +818,10 @@ public sealed class NetworkManager : IDisposable
     {
         var header = new byte[NetProtocol.HeaderSize];
         NetDisconnectReason reason = NetDisconnectReason.ConnectionLost;
+
+        // Token bucket: starts full, refills at MaxMessagesPerSecond. Only this loop touches it.
+        double tokens = s.MessageBurst;
+        long bucketTicks = Stopwatch.GetTimestamp();
 
         try
         {
@@ -740,6 +848,30 @@ public sealed class NetworkManager : IDisposable
                     break;
                 }
 
+                // Only a host limits its peers. A client trusts its host, which relays everyone else's
+                // traffic and so legitimately sends a lot.
+                if (s.Role == NetRole.Host && s.MaxMessagesPerSecond > 0)
+                {
+                    long now = Stopwatch.GetTimestamp();
+                    tokens = Math.Min(s.MessageBurst, tokens + (now - bucketTicks) / (double)Stopwatch.Frequency * s.MaxMessagesPerSecond);
+                    bucketTicks = now;
+
+                    if (tokens < 1)
+                    {
+                        reason = NetDisconnectReason.RateLimited;
+                        break;
+                    }
+
+                    tokens -= 1;
+                }
+
+                // The game has stopped pumping Update (or is badly behind): stop piling messages up.
+                if (s.MaxQueuedMessages > 0 && Volatile.Read(ref _queuedMessages) >= s.MaxQueuedMessages)
+                {
+                    reason = NetDisconnectReason.RateLimited;
+                    break;
+                }
+
                 Post(s, new NetEvent { Kind = NetEventKind.Message, PeerId = p.Id, MessageId = type, Payload = payload });
             }
         }
@@ -753,7 +885,8 @@ public sealed class NetworkManager : IDisposable
         }
 
         // No-op if we already dropped this peer ourselves.
-        _ = Drop(s, p, reason, raiseEvent: true, notifyRemote: reason == NetDisconnectReason.ProtocolError);
+        _ = Drop(s, p, reason, raiseEvent: true,
+                 notifyRemote: reason == NetDisconnectReason.ProtocolError || reason == NetDisconnectReason.RateLimited);
 
         if (s.Role == NetRole.Client)
         {
@@ -768,6 +901,7 @@ public sealed class NetworkManager : IDisposable
         NetDisconnectReason.Kicked => "You were removed from the game.",
         NetDisconnectReason.Timeout => "The connection timed out.",
         NetDisconnectReason.ProtocolError => "Received invalid data from the host.",
+        NetDisconnectReason.RateLimited => "The host sent messages too fast.",
         _ => "The connection was lost.",
     };
 
@@ -880,6 +1014,8 @@ public sealed class NetworkManager : IDisposable
         public string PlayerName;
         public int MaxPeers;
         public TimeSpan ConnectTimeout, HandshakeTimeout, KeepAliveInterval, IdleTimeout;
+        public int MaxMessagesPerSecond, MessageBurst, MaxQueuedMessages, MaxPending;
+        public int Pending;                                     // connections still in the handshake
 
         public TcpListener Listener;
         public volatile int Port;

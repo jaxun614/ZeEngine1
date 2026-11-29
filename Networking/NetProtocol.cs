@@ -42,6 +42,8 @@ public enum NetDisconnectReason : byte
     SendOverflow = 8,
     /// <summary>The host could not be reached (refused, unreachable, or timed out).</summary>
     ConnectFailed = 9,
+    /// <summary>The peer sent game messages faster than the host allows.</summary>
+    RateLimited = 10,
 }
 
 /// <summary>
