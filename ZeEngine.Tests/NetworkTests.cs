@@ -508,7 +508,7 @@ public sealed class NetworkTests : IDisposable
     }
 
     /// <summary>Connects without NetworkManager and completes a correct handshake.</summary>
-    private static async Task<(TcpClient Tcp, NetworkStream Stream)> RawJoinAsync(int port)
+    private static async Task<(TcpClient Tcp, NetworkStream Stream)> RawJoinAsync(int port, string name = "raw")
     {
         var tcp = new TcpClient();
         await tcp.ConnectAsync(IPAddress.Loopback, port);
@@ -517,7 +517,7 @@ public sealed class NetworkTests : IDisposable
         var hello = new NetWriter();
         hello.Write((ushort)1);       // protocol version
         hello.Write(TestGameId);
-        hello.Write("raw");
+        hello.Write(name);
         await stream.WriteAsync(Frame(0, hello.ToArray()));
 
         (byte type, _) = await ReadRawFrameAsync(stream);
@@ -623,5 +623,148 @@ public sealed class NetworkTests : IDisposable
         Node alice = await JoinAsync(host, "Alice");
         await WaitFor(() => host.Connected.Count == 1, "host to see Alice");
         Assert.Equal(1, host.Net.PeerCount);
+    }
+
+    // ------------------------------------------------------------ Limits and fault isolation
+
+    [Fact]
+    public async Task ThrowingHandlers_DoNotCrashUpdate_OrBlockLaterHandlers()
+    {
+        Node host = StartHost();
+
+        // A connection-event subscriber that throws must not escape Update either.
+        host.Net.PeerConnected += _ => throw new InvalidOperationException("boom in PeerConnected");
+
+        var failures = new List<(Type Type, Exception Error)>();
+        host.Net.HandlerFailed += (type, error) => failures.Add((type, error));
+
+        int afterThrower = 0;
+        host.Net.On<ChatMessage>((from, m) => throw new InvalidOperationException("boom in handler"));
+        host.Net.On<ChatMessage>((from, m) => afterThrower++);
+
+        Node alice = await JoinAsync(host, "Alice");
+        await WaitFor(() => host.Connected.Count == 1, "host to see Alice");
+
+        alice.Net.Send(new ChatMessage { Text = "one" });
+        alice.Net.Send(new ChatMessage { Text = "two" });
+        await WaitFor(() => afterThrower == 2, "the handler after the thrower to run twice");
+
+        Assert.Equal(2, host.Chats.Count);                 // the handler before it ran as well
+        Assert.Contains(failures, f => f.Type == null);    // PeerConnected
+        Assert.Equal(2, failures.Count(f => f.Type == typeof(ChatMessage)));
+        Assert.Equal(1, host.Net.PeerCount);               // nobody was disconnected over it
+    }
+
+    [Fact]
+    public async Task FloodingClient_IsDroppedAsRateLimited_AndOthersCarryOn()
+    {
+        Node host = StartHost(n =>
+        {
+            n.MaxMessagesPerSecond = 50;
+            n.MessageBurst = 100;
+        });
+
+        (TcpClient tcp, NetworkStream stream) = await RawJoinAsync(host.Net.LocalPort);
+        using (tcp)
+        {
+            await WaitFor(() => host.Connected.Count == 1, "host to see the raw client");
+
+            // 1,000 valid messages in one write: far beyond a burst of 100.
+            var flood = new List<byte>();
+            for (int i = 0; i < 1000; i++) flood.AddRange(Frame(17, BitConverter.GetBytes(i)));
+            await stream.WriteAsync(flood.ToArray());
+
+            await WaitFor(() => host.Disconnected.Count == 1, "the flooder to be dropped");
+            Assert.Equal((1, NetDisconnectReason.RateLimited), host.Disconnected[0]);
+            Assert.True(host.Numbers.Count < 1000, $"{host.Numbers.Count} of the flood got through");
+        }
+
+        // The host is still healthy for a well-behaved player.
+        Node alice = await JoinAsync(host, "Alice");
+        await WaitFor(() => host.Connected.Count == 2, "host to see Alice");
+        alice.Net.Send(new ChatMessage { Text = "hi" });
+        await WaitFor(() => host.Chats.Count == 1, "Alice's chat");
+    }
+
+    [Fact]
+    public async Task Client_DoesNotRateLimitItsHost()
+    {
+        Node host = StartHost();
+
+        // A client with a ridiculously tight limit: it must only ever apply to hosts.
+        Node alice = Create("Alice", n =>
+        {
+            n.MaxMessagesPerSecond = 1;
+            n.MessageBurst = 1;
+        });
+        alice.Net.Connect("127.0.0.1", host.Net.LocalPort);
+        await WaitFor(() => alice.Connected.Count == 1 && host.Connected.Count == 1, "the connection");
+
+        for (int i = 0; i < 300; i++) host.Net.Send(new NumberMessage { Value = i });
+
+        await WaitFor(() => alice.Numbers.Count == 300, "all 300 numbers from the host");
+        Assert.Equal(0, alice.Disconnected.Count);
+    }
+
+    [Fact]
+    public async Task Update_DeliversAtMostTheEventBudget_AndTheRestWaitForNextTime()
+    {
+        Node host = StartHost(n => n.MaxEventsPerUpdate = 10);
+        Node alice = await JoinAsync(host, "Alice");
+        await WaitFor(() => host.Connected.Count == 1, "host to see Alice");
+
+        // Stop pumping, let 100 messages pile up in the host's queue.
+        for (int i = 0; i < 100; i++) alice.Net.Send(new NumberMessage { Value = i });
+        await Task.Delay(400);
+
+        host.Net.Update();
+        Assert.Equal(10, host.Numbers.Count);
+
+        await WaitFor(() => host.Numbers.Count == 100, "the remaining messages");
+        Assert.True(host.Numbers.Select(n => n.Value).SequenceEqual(Enumerable.Range(0, 100)));
+    }
+
+    [Fact]
+    public async Task OverlongPlayerName_IsCutByTheHost()
+    {
+        Node host = StartHost();
+
+        (TcpClient tcp, NetworkStream stream) = await RawJoinAsync(host.Net.LocalPort, new string('x', 5000));
+        using (tcp)
+        {
+            await WaitFor(() => host.Connected.Count == 1, "host to see the raw client");
+            Assert.Equal(NetworkManager.MaxPlayerNameLength, host.Net.GetPeerName(1).Length);
+        }
+    }
+
+    [Fact]
+    public async Task TooManyHalfFinishedHandshakes_AreTurnedAway_ThenTheHostRecovers()
+    {
+        Node host = StartHost(n =>
+        {
+            n.MaxPendingConnections = 2;
+            n.HandshakeTimeout = TimeSpan.FromMilliseconds(800);
+        });
+
+        using var first = new TcpClient();
+        using var second = new TcpClient();
+        await first.ConnectAsync(IPAddress.Loopback, host.Net.LocalPort);
+        await second.ConnectAsync(IPAddress.Loopback, host.Net.LocalPort);
+        await Task.Delay(200);   // let the host accept both and start their handshakes
+
+        using var third = new TcpClient();
+        await third.ConnectAsync(IPAddress.Loopback, host.Net.LocalPort);
+
+        // The host closes the third one without waiting for a hello.
+        var buffer = new byte[1];
+        int read;
+        try { read = await third.GetStream().ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(2)); }
+        catch (IOException) { read = 0; }
+        Assert.Equal(0, read);
+
+        // Once the silent ones time out, the slots are free again.
+        await Task.Delay(1200);
+        Node alice = await JoinAsync(host, "Alice");
+        await WaitFor(() => host.Connected.Count == 1, "host to see Alice");
     }
 }
