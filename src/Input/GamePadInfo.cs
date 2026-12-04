@@ -14,6 +14,11 @@ public class GamePadInfo
     public PlayerIndex PlayerIndex { get; }
 
     /// <summary>
+    /// When false, <see cref="SetVibration"/> is ignored. Set from the player's "Controller vibration" option.
+    /// </summary>
+    public bool VibrationEnabled { get; set; } = true;
+
+    /// <summary>
     /// Gets the state of input for this gamepad during the previous update cycle.
     /// </summary>
     public GamePadState PreviousState { get; private set; }
@@ -126,6 +131,8 @@ public class GamePadInfo
     /// <param name="time">The amount of time the vibration should occur.</param>
     public void SetVibration(float strength, TimeSpan time)
     {
+        if (!VibrationEnabled) return;
+
         _vibrationTimeRemaining = time;
         GamePad.SetVibration(PlayerIndex, strength, strength);
     }

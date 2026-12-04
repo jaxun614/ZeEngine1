@@ -21,6 +21,32 @@ protected ContentManager Content { get; }
 public bool IsDisposed { get; private set; }
 
 /// <summary>
+/// Scene stack: when true, the scene underneath this one is still drawn first (a pause menu or dialog that
+/// floats over the game). When false, this scene covers everything below it. Only matters for scenes added
+/// with <see cref="Core.PushScene"/>.
+/// </summary>
+public virtual bool IsTransparent => false;
+
+/// <summary>
+/// Scene stack: when true (the default), scenes underneath this one stop updating while it is on top,
+/// which is what you want for a pause menu. Return false for something like a HUD overlay that should let
+/// the game keep running.
+/// </summary>
+public virtual bool PausesScenesBelow => true;
+
+/// <summary>
+/// When true, the on-screen touch controls (virtual stick and buttons) are shown on touch devices while this
+/// scene is on top. Gameplay scenes return true; menus leave it false.
+/// </summary>
+public virtual bool UsesTouchControls => false;
+
+/// <summary>Called when another scene is pushed on top of this one.</summary>
+public virtual void OnCovered() { }
+
+/// <summary>Called when the scene above this one is popped and this scene is on top again.</summary>
+public virtual void OnUncovered() { }
+
+/// <summary>
 /// Creates a new scene instance.
 /// </summary>
 public Scene()
