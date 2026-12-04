@@ -43,6 +43,10 @@ Then derive from `Core`:
         }
     }
 
+Optional hooks on `Core`: call `Screen.SetDesignResolution(w, h, mode)` in your constructor for a
+fixed design size, and override `ConfigureInput(InputManager)` to define your input actions and
+touch-control layout.
+
 The `SharedContent` folder is built by the game project, not by this library,
 so the `.mgcb` must be referenced from every platform head.
 
