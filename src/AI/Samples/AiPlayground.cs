@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Numerics;
+using Microsoft.Xna.Framework;
 using ZeEngine.AI.Behavior;
 using ZeEngine.AI.Pathfinding;
 using ZeEngine.AI.Steering;

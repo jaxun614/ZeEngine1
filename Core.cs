@@ -1,5 +1,6 @@
 ﻿#region Includes
 using System;
+using System.IO;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
@@ -13,6 +14,7 @@ using ZeEngine.Scenes;
 using ZeEngine.Input;
 using ZeEngine.Audio;
 using ZeEngine.Networking;
+using ZeEngine.Saves;
 #endregion
 
 namespace ZeEngine;
@@ -36,10 +38,14 @@ public class Core : Game
     /// </summary>
     public static Core Instance => s_instance;
 
-    // The scene that is currently active.
-    private static Scene s_activeScene;
+    // The scene stack. Index 0 is the base scene (what ChangeScene sets); anything above it was pushed on top
+    // of it (pause menu, dialog). The last item is the scene the player is interacting with.
+    private static readonly List<Scene> s_scenes = new();
 
-    // The next scene to switch to, if there is one.
+    // Push/pop requests made while scenes are updating, applied once the update loop is finished.
+    private static readonly Queue<Action> s_pendingStackChanges = new();
+
+    // The next base scene to switch to, if there is one.
     private static Scene s_nextScene;
 
     /// <summary>
@@ -95,7 +101,8 @@ public class Core : Game
     /// </summary>
     public static bool IsImGuiSupported => !IsMobile;
 
-    private static bool IsMobile => OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
+    /// <summary>True on Android and iOS.</summary>
+    public static bool IsMobile => OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
 
     /// <summary>  
     /// A set of grayscale gradient textures to use as transition guides  
@@ -130,6 +137,53 @@ public class Core : Game
     private bool _resizing;
     public static NineSlice PanelSlice { get; private set; }
 
+    /// <summary>
+    /// The virtual resolution. Call <c>Screen.SetDesignResolution(w, h, mode)</c> once at startup to have the
+    /// game drawn at a fixed size and scaled to fit the window. Off by default.
+    /// </summary>
+    public static VirtualScreen Screen { get; } = new VirtualScreen();
+
+    /// <summary>The player's current options (a shortcut for <c>OptionsService.Instance.Current</c>).</summary>
+    public static GameOptions Options => OptionsService.Instance.Current;
+
+    /// <summary>
+    /// A font the engine may use for small overlays (the FPS counter, touch button labels). Set it in your
+    /// game's LoadContent. When null those overlays simply skip their text.
+    /// </summary>
+    public static SpriteFont OverlayFont { get; set; }
+
+    /// <summary>Draw a frames-per-second counter in the corner. Driven by the Show FPS option.</summary>
+    public static bool ShowFps { get; set; }
+
+    /// <summary>
+    /// The player's game-speed setting (1 = normal). Multiply your gameplay frame time by this, or call
+    /// <see cref="ScaledDelta"/>. Menus should use the unscaled time.
+    /// </summary>
+    public static float TimeScale { get; set; } = 1f;
+
+    /// <summary>The frame time in seconds with <see cref="TimeScale"/> applied.</summary>
+    public static float ScaledDelta(GameTime gameTime) => (float)gameTime.ElapsedGameTime.TotalSeconds * TimeScale;
+
+    /// <summary>Real window (back buffer) width in pixels. Unlike <c>Viewport</c>, correct at any time.</summary>
+    public static int WindowWidth => GraphicsDevice?.PresentationParameters.BackBufferWidth ?? Graphics?.PreferredBackBufferWidth ?? 1;
+
+    /// <summary>Real window (back buffer) height in pixels.</summary>
+    public static int WindowHeight => GraphicsDevice?.PresentationParameters.BackBufferHeight ?? Graphics?.PreferredBackBufferHeight ?? 1;
+
+    /// <summary>The scene on top of the stack, the one the player is interacting with.</summary>
+    public static Scene ActiveScene => s_scenes.Count > 0 ? s_scenes[^1] : null;
+
+    /// <summary>How many scenes are on the stack (1 normally, more while overlays are open).</summary>
+    public static int SceneCount => s_scenes.Count;
+
+    /// <summary>Raised when the window gains (true) or loses (false) focus. Use it to pause the game.</summary>
+    public static event Action<bool> FocusChanged;
+
+    private bool _mutedByFocusLoss;
+    private double _fpsTimer;
+    private int _fpsFrames;
+    private int _fps;
+
     
     
 
@@ -151,6 +205,10 @@ public class Core : Game
         // Store reference to engine for global member access.
         s_instance = this;
 
+        // Saves and options live in a folder named after the game. Override SaveManager.GameName in your
+        // game's constructor if you want a different folder name.
+        SaveManager.GameName = SanitizeFolderName(title);
+
         // Create a new graphics device manager.
         Graphics = new GraphicsDeviceManager(this);
 
@@ -161,6 +219,8 @@ public class Core : Game
 
         // Apply the graphic presentation changes.
         Graphics.ApplyChanges();
+
+        Screen.Refresh(width, height);
 
         // Set the window title.
         Window.Title = title;
@@ -193,12 +253,36 @@ public class Core : Game
         base.Initialize();
 
         Input = new InputManager();
+
+        // Let the game define its input actions (and touch layout) before the saved options are applied,
+        // so rebound keys land on actions that already exist.
+        ConfigureInput(Input);
+
         Audio = new AudioController();
         Network = new NetworkManager();
         // in Initialize(), after Network = new NetworkManager();
         Discovery = new LanDiscovery();
 
+        // Load the player's options. The first time the game runs there is no options file yet, so start from
+        // what the game itself asked for (the size passed to the constructor) instead of the option defaults.
+        var options = OptionsService.Instance;
+        if (!options.LoadedFromFile)
+        {
+            options.Current.ResolutionWidth = Graphics.PreferredBackBufferWidth;
+            options.Current.ResolutionHeight = Graphics.PreferredBackBufferHeight;
+            options.Current.WindowMode = Graphics.IsFullScreen ? WindowMode.Fullscreen : WindowMode.Windowed;
+        }
+
+        // Make the options do something now, and again whenever they change.
+        options.OptionsChanged += OptionsApplier.Apply;
+        OptionsApplier.Apply(options.Current);
     }
+
+    /// <summary>
+    /// Override to define your input actions and touch controls layout. Runs once at startup, after the input
+    /// system exists and before the player's saved options (including rebound keys) are applied.
+    /// </summary>
+    protected virtual void ConfigureInput(InputManager input) { }
 
     protected override void LoadContent()  
     {  
@@ -257,12 +341,21 @@ public class Core : Game
         Network?.Dispose();
         // in UnloadContent()
         Discovery?.Dispose();
+        Screen.Dispose();
         
         base.UnloadContent();
     }
 
     protected override void Update(GameTime gameTime)
     {
+        // Tell the virtual screen how big the window is first, so mouse and touch positions convert correctly.
+        Screen.Refresh(WindowWidth, WindowHeight);
+
+        // The on-screen touch controls are shown on touch devices, in scenes that ask for them.
+        Input.TouchControls.Active = Options.ShowTouchControls
+            && (IsMobile || Input.Touch.IsAvailable || Input.Touch.EmulateWithMouse)
+            && ActiveScene is { UsesTouchControls: true };
+
         // Update the input manager.
         Input.Update(gameTime);
 
@@ -283,17 +376,25 @@ public class Core : Game
             TransitionScene();
         }
 
-        // If there is an active scene, update it.
-        if (s_activeScene != null)
+        ApplyPendingStackChanges();
+
+        // Update the top scene, and keep going down the stack for as long as the scenes above let the ones
+        // below keep running. Push/pop calls made by a scene wait until this loop is done.
+        for (int i = s_scenes.Count - 1; i >= 0; i--)
         {
-            s_activeScene.Update(gameTime);
+            Scene scene = s_scenes[i];
+            scene.Update(gameTime);
+            if (scene.PausesScenesBelow) break;
         }
+
+        ApplyPendingStackChanges();
 
         SceneTransitionMaterial.SetParameter("Progress", SceneTransition.DirectionalRatio);
         SceneTransitionMaterial.Update();
         PointLightMaterial.Update();
 
-        DeferredCompositeMaterial.SetParameter("ScreenSize", new Vector2(GraphicsDevice.Viewport.Width, GraphicsDevice.Viewport.Height));
+        // The composite shader works on the space the scene is drawn in, which is the virtual size.
+        DeferredCompositeMaterial.SetParameter("ScreenSize", new Vector2(Screen.Width, Screen.Height));
         DeferredCompositeMaterial.Update();
 
         ShadowHullMaterial.SetParameter("ShadowFadeStartDistance", .013f);  
@@ -307,15 +408,28 @@ public class Core : Game
 
     protected override void Draw(GameTime gameTime)
     {
-        // If there is an active scene, draw it.
-        if (s_activeScene != null)
+        Screen.Refresh(WindowWidth, WindowHeight);
+
+        // With a virtual resolution, scenes draw into an off-screen target of the design size...
+        Screen.Begin(GraphicsDevice);
+
+        // Draw the top scene, plus the scenes below it for as long as the ones above are see-through.
+        int first = s_scenes.Count - 1;
+        while (first > 0 && s_scenes[first].IsTransparent) first--;
+        for (int i = Math.Max(first, 0); i < s_scenes.Count; i++)
         {
-            s_activeScene.Draw(gameTime);
+            s_scenes[i].Draw(gameTime);
         }
+
+        // ...which is now scaled onto the real window. Everything below draws at real window resolution.
+        Screen.End(GraphicsDevice, SpriteBatch);
 
         SpriteBatch.Begin(effect: SceneTransitionMaterial.Effect);  
         SpriteBatch.Draw(SceneTransitionTextures[SceneTransition.TextureIndex % SceneTransitionTextures.Count], GraphicsDevice.Viewport.Bounds, Color.White);
         SpriteBatch.End();
+
+        Input.TouchControls.Draw(SpriteBatch);
+        DrawFps(gameTime);
         
         // Draw debug UI
         Material.DrawVisibleDebugUi(gameTime);
@@ -323,15 +437,120 @@ public class Core : Game
         base.Draw(gameTime);
     }
 
+    private void DrawFps(GameTime gameTime)
+    {
+        _fpsFrames++;
+        _fpsTimer += gameTime.ElapsedGameTime.TotalSeconds;
+        if (_fpsTimer >= 0.5)
+        {
+            _fps = (int)Math.Round(_fpsFrames / _fpsTimer);
+            _fpsFrames = 0;
+            _fpsTimer = 0;
+        }
+
+        if (!ShowFps || OverlayFont == null) return;
+
+        SpriteBatch.Begin(samplerState: SamplerState.PointClamp);
+        string text = $"{_fps} FPS";
+        SpriteBatch.DrawString(OverlayFont, text, new Vector2(9, 9), Color.Black * 0.7f, 0f, Vector2.Zero, 0.5f, SpriteEffects.None, 0f);
+        SpriteBatch.DrawString(OverlayFont, text, new Vector2(8, 8), Color.Yellow, 0f, Vector2.Zero, 0.5f, SpriteEffects.None, 0f);
+        SpriteBatch.End();
+    }
+
+    // ------------------------------------------------------------ Focus
+
+    protected override void OnDeactivated(object sender, EventArgs args)
+    {
+        base.OnDeactivated(sender, args);
+
+        if (Audio != null && Options.MuteOnFocusLost && !Audio.IsMuted)
+        {
+            Audio.MuteAudio();
+            _mutedByFocusLoss = true;
+        }
+
+        FocusChanged?.Invoke(false);
+    }
+
+    protected override void OnActivated(object sender, EventArgs args)
+    {
+        base.OnActivated(sender, args);
+
+        if (_mutedByFocusLoss)
+        {
+            Audio.UnmuteAudio();
+            _mutedByFocusLoss = false;
+
+            // The volumes may have been changed in the options while muted.
+            OptionsApplier.ApplyAudio(Options);
+        }
+
+        FocusChanged?.Invoke(true);
+    }
+
     public static void ChangeScene(Scene next)
     {
         // Only set the next scene value if it is not the same
         // instance as the currently active scene.
-        if (s_activeScene != next)
+        if (ActiveScene != next)
         {
             s_nextScene = next;
             SceneTransition = SceneTransition.Close(250);
         }
+    }
+
+    /// <summary>
+    /// Puts a scene on top of the current one without removing it: a pause menu, a dialog, an inventory. The
+    /// scenes below stop updating (unless the new scene's <see cref="Scene.PausesScenesBelow"/> is false) and
+    /// are still drawn when the new scene's <see cref="Scene.IsTransparent"/> is true. Take it off again with
+    /// <see cref="PopScene"/>. There is no fade; the change happens at the end of the current update.
+    /// </summary>
+    public static void PushScene(Scene scene)
+    {
+        if (scene == null) throw new ArgumentNullException(nameof(scene));
+
+        s_pendingStackChanges.Enqueue(() =>
+        {
+            ActiveScene?.OnCovered();
+            s_scenes.Add(scene);
+            scene.Initialize();
+        });
+    }
+
+    /// <summary>
+    /// Removes the top scene and disposes it, returning to the one underneath. Does nothing when only the base
+    /// scene is left; use <see cref="ChangeScene"/> to replace that one.
+    /// </summary>
+    public static void PopScene()
+    {
+        s_pendingStackChanges.Enqueue(() =>
+        {
+            if (s_scenes.Count <= 1) return;
+
+            Scene top = s_scenes[^1];
+            s_scenes.RemoveAt(s_scenes.Count - 1);
+            top.Dispose();
+
+            ActiveScene?.OnUncovered();
+        });
+    }
+
+    private static void ApplyPendingStackChanges()
+    {
+        while (s_pendingStackChanges.Count > 0)
+        {
+            s_pendingStackChanges.Dequeue().Invoke();
+        }
+    }
+
+    private static string SanitizeFolderName(string title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return "Game";
+
+        foreach (char c in Path.GetInvalidFileNameChars())
+            title = title.Replace(c, '_');
+
+        return title.Trim();
     }
 
     public static int MinWidth { get; set; } = 540;   // 2x the 270x180 design space
@@ -360,6 +579,8 @@ public class Core : Game
         }
         finally { _resizing = false; }   // reset even if ApplyChanges throws
 
+        if (!Graphics.IsFullScreen) OptionsApplier.NotifyWindowResized(w, h);
+
         Resized?.Invoke(w, h);
     }
 
@@ -367,28 +588,32 @@ public class Core : Game
     {
         SceneTransition = SceneTransition.Open(500);
 
-        // If there is an active scene, dispose of it.
-        if (s_activeScene != null)
+        // Pushes and pops that were waiting belong to the scenes that are about to go away.
+        s_pendingStackChanges.Clear();
+
+        // Dispose of every scene on the stack, top first (overlays go before the scene they sit on).
+        for (int i = s_scenes.Count - 1; i >= 0; i--)
         {
-            s_activeScene.Dispose();
+            s_scenes[i].Dispose();
         }
+        s_scenes.Clear();
 
         // Force the garbage collector to collect to ensure memory is cleared.
         GC.Collect();
 
-        // Change the currently active scene to the new scene.
-        s_activeScene = s_nextScene;
+        // The new scene becomes the base of the stack.
+        Scene next = s_nextScene;
 
         // Null out the next scene value so it does not trigger a change over and over.
         s_nextScene = null;
 
-
-        // If the active scene now is not null, initialize it.
+        // If the new scene is not null, initialize it.
         // Remember, just like with Game, the Initialize call also calls the
         // Scene.LoadContent
-        if (s_activeScene != null)
+        if (next != null)
         {
-            s_activeScene.Initialize();
+            s_scenes.Add(next);
+            next.Initialize();
         }
     }
 }
