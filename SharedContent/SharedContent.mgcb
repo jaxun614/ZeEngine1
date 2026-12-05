@@ -37,6 +37,14 @@
 /processorParam:Version=3.8.5.1
 /build:effects/deferredCompositeEffect.fx
 
+#begin effects/deferredSpriteEffect.fx
+/importer:EffectImporter
+/processor:EffectProcessor
+/processorParam:DebugMode=Auto
+/processorParam:Defines=
+/processorParam:Version=3.8.5.1
+/build:effects/deferredSpriteEffect.fx
+
 #begin effects/pointLightEffect.fx
 /importer:EffectImporter
 /processor:EffectProcessor

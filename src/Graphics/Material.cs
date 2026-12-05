@@ -101,7 +101,7 @@ public class Material
         }
         else
         {
-            Console.WriteLine($"Warning: cannot set parameter=[{name}] as it does not exist in the shader=[{Asset.AssetName}]");
+            WarnMissing(name);
         }
     }
 
@@ -133,6 +133,12 @@ public class Material
                     case EffectParameterClass.Vector when oldParam.ColumnCount == 2: // float2  
                         newParam.SetValue(oldParam.GetValueVector2());  
                         break;  
+                    case EffectParameterClass.Vector when oldParam.ColumnCount == 3: // float3
+                        newParam.SetValue(oldParam.GetValueVector3());
+                        break;
+                    case EffectParameterClass.Vector when oldParam.ColumnCount == 4: // float4
+                        newParam.SetValue(oldParam.GetValueVector4());
+                        break;
                     case EffectParameterClass.Object:  
                         newParam.SetValue(oldParam.GetValueTexture2D());  
                         break;  
@@ -155,7 +161,7 @@ public class Material
         }
         else
         {
-            Console.WriteLine($"Warning: cannot set shader parameter=[{name}] because it does not exist in the compiled shader=[{Asset.AssetName}]");
+            WarnMissing(name);
         }
     }
 
@@ -167,8 +173,33 @@ public class Material
         }
         else
         {
-            Console.WriteLine($"Warning: cannot set shader parameter=[{name}] because it does not exist in the compiled shader=[{Asset.AssetName}]");
+            WarnMissing(name);
         }
+    }
+
+    public void SetParameter(string name, Vector3 value)
+    {
+        if (TryGetParameter(name, out var parameter))
+            parameter.SetValue(value);
+        else
+            WarnMissing(name);
+    }
+
+    public void SetParameter(string name, Vector4 value)
+    {
+        if (TryGetParameter(name, out var parameter))
+            parameter.SetValue(value);
+        else
+            WarnMissing(name);
+    }
+
+    // Tell about a missing shader parameter once, not every frame.
+    private readonly HashSet<string> _warnedMissing = new();
+
+    private void WarnMissing(string name)
+    {
+        if (_warnedMissing.Add(name))
+            Console.WriteLine($"Warning: cannot set shader parameter=[{name}] because it does not exist in the compiled shader=[{Asset.AssetName}]");
     }
 
     public void SetParameter(string name, Texture2D value)
@@ -179,7 +210,7 @@ public class Material
         }
         else
         {
-            Console.WriteLine($"Warning: cannot set shader parameter=[{name}] because it does not exist in the compiled shader=[{Asset.AssetName}]");
+            WarnMissing(name);
         }
     }
 

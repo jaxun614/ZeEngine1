@@ -1,97 +1,75 @@
-﻿#if OPENGL
+// Draws one light (round or cone) into the light buffer.
+//
+// The sprite being drawn is the NORMAL BUFFER, cut to the light's rectangle with a matching source
+// rectangle, so TexCoord is a position on the screen and the sprite texture holds each pixel's normal.
+// Blend state is additive; the stencil test (set up in DeferredRenderer) removes shadowed pixels.
+
+#if OPENGL
 	#define SV_POSITION POSITION
-	#define VS_SHADERMODEL vs_3_0
 	#define PS_SHADERMODEL ps_3_0
 #else
-	#define VS_SHADERMODEL vs_4_0_level_9_1
 	#define PS_SHADERMODEL ps_4_0_level_9_1
 #endif
 
-float LightBrightness;
-float LightSharpness;  
-
 Texture2D SpriteTexture;
-
 sampler2D SpriteTextureSampler = sampler_state
 {
 	Texture = <SpriteTexture>;
 };
 
-Texture2D NormalBuffer;  
-sampler2D NormalBufferSampler = sampler_state  
-{  
-   Texture = <NormalBuffer>;  
-};
+float2 ScreenSize;      // size of the buffers in pixels
+float2 LightPosition;   // screen pixels
+float  LightRadius;     // screen pixels
+float  LightIntensity;
+float  LightHeight;     // how far the light floats above the surface, in screen pixels
+float2 ConeDirection;   // unit vector on the screen; only used when ConeCosOuter > -1.5
+float  ConeCosOuter;    // cosine of half the cone angle; below -1.5 means "no cone"
+float  ConeCosInner;    // cosine of the angle where the fade begins
 
-
-#include "3dEffect.fxh"
-
-
-struct LightVertexShaderOutput  
-{  
-   float4 Position : SV_POSITION;  
-   float4 Color : COLOR0;  
-   float2 TextureCoordinates : TEXCOORD0;  
-   float3 ScreenData : TEXCOORD1;  
-};
-
-float4 MainPS(LightVertexShaderOutput input) : COLOR {
-    float dist = length(input.TextureCoordinates - .5);   
-    float range = 5; // arbitrary maximum. 
-
-    float falloff = saturate(.5 - dist) * (LightBrightness * range + 1);
-    falloff = pow(abs(falloff), LightSharpness * range + 1);
-
-    // correct the perspective divide. 
-    input.ScreenData /= input.ScreenData.z;
-
-    // put the clip-space coordinates into screen space.
-    float2 screenCoords = .5*(input.ScreenData.xy + 1);
-    screenCoords.y = 1 - screenCoords.y;
-
-    float4 normal = tex2D(NormalBufferSampler,screenCoords);
-    // flip the y of the normals, because the art assets have them backwards.
-    normal.y = 1 - normal.y;
-
-    // convert from [0,1] to [-1,1]
-    float3 normalDir = (normal.xyz-.5)*2;
-
-    // find the direction the light is travelling at the current pixel
-    float3 lightDir = float3(normalize(.5 - input.TextureCoordinates), 1);
-
-    // how much is the normal direction pointing towards the light direction?
-    float lightAmount = (dot(normalDir, lightDir));
-
-    float4 color = input.Color;  
-    color.a *= falloff * lightAmount;  
-    return color;
-}
-
-
-LightVertexShaderOutput LightVS(VertexShaderInput input)
+struct VertexShaderOutput
 {
-    LightVertexShaderOutput output;
+	float4 Position : SV_POSITION;
+	float4 Color : COLOR0;
+	float2 TexCoord : TEXCOORD0;
+};
 
-    VertexShaderOutput mainVsOutput = MainVS(input);
+float4 MainPS(VertexShaderOutput input) : COLOR
+{
+	float4 packedNormal = tex2D(SpriteTextureSampler, input.TexCoord);
 
-    // forward along the existing values from the MainVS's output
-    output.Position = mainVsOutput.Position;// / mainVsOutput.Position.w;
-    output.Color = mainVsOutput.Color;
-    output.TextureCoordinates = mainVsOutput.TextureCoordinates;
+	// Nothing was drawn here (alpha 0): leave it dark.
+	if (packedNormal.a < 0.5)
+		return float4(0, 0, 0, 1);
 
-    // pack the required position variables, x, y, and w, into the ScreenData
-    output.ScreenData.xy = output.Position.xy;
-    output.ScreenData.z = output.Position.w;
-    
-    return output;
+	// Normal maps keep green pointing up, the screen has y pointing down.
+	float3 normal = normalize(packedNormal.xyz * 2.0 - 1.0);
+
+	float2 pixel = input.TexCoord * ScreenSize;
+	float2 toLight = LightPosition - pixel;
+	float dist = length(toLight);
+
+	// Smooth falloff that reaches exactly 0 at the radius.
+	float falloff = saturate(1.0 - dist / LightRadius);
+	falloff *= falloff;
+
+	float3 lightDir = normalize(float3(toLight.x, -toLight.y, LightHeight));
+	float diffuse = saturate(dot(normal, lightDir));
+
+	float cone = 1.0;
+	if (ConeCosOuter > -1.5)
+	{
+		float2 fromLight = -toLight / max(dist, 0.0001);
+		cone = smoothstep(ConeCosOuter, ConeCosInner, dot(fromLight, ConeDirection));
+	}
+
+	float3 light = input.Color.rgb * (LightIntensity * falloff * diffuse * cone);
+	return float4(light, 1);
 }
 
-
-technique SpriteDrawing  
-{  
-	pass P0  
+technique PointLight
+{
+	pass P0
 	{
-		VertexShader = compile VS_SHADERMODEL LightVS();  
-		PixelShader = compile PS_SHADERMODEL MainPS();  
-	}  
-};
+		PixelShader = compile PS_SHADERMODEL MainPS();
+	}
+}

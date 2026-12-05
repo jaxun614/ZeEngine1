@@ -124,6 +124,10 @@ public class Core : Game
     /// </summary>  
     public static Material DeferredCompositeMaterial { get; private set; }
 
+    public static Material DeferredSpriteMaterial { get; private set; }
+
+    public static Texture2D FlatNormalMap { get; private set; }
+
     /// <summary>  
     /// The  material that draws shadow hulls  
     /// </summary>  
@@ -321,8 +325,14 @@ public class Core : Game
 
         PointLightMaterial = SharedContent.WatchMaterial("effects/pointLightEffect");
         PointLightMaterial.IsDebugVisible = true;
-        PointLightMaterial.SetParameter("LightBrightness", .25f);
-        PointLightMaterial.SetParameter("LightSharpness", .1f);
+
+        // Draws sprites into the color buffer and the normal buffer at once (see LightingSystem.BeginSprites).
+        DeferredSpriteMaterial = SharedContent.WatchMaterial("effects/deferredSpriteEffect");
+        DeferredSpriteMaterial.IsDebugVisible = true;
+
+        // The normal map for sprites that have none: every pixel faces the viewer.
+        FlatNormalMap = new Texture2D(GraphicsDevice, 1, 1);
+        FlatNormalMap.SetData(new[] { new Color(128, 128, 255, 255) });
 
         DeferredCompositeMaterial = SharedContent.WatchMaterial("effects/deferredCompositeEffect");
         DeferredCompositeMaterial.IsDebugVisible = true;
@@ -342,6 +352,7 @@ public class Core : Game
         // in UnloadContent()
         Discovery?.Dispose();
         Screen.Dispose();
+        FlatNormalMap?.Dispose();
         
         base.UnloadContent();
     }
@@ -392,6 +403,7 @@ public class Core : Game
         SceneTransitionMaterial.SetParameter("Progress", SceneTransition.DirectionalRatio);
         SceneTransitionMaterial.Update();
         PointLightMaterial.Update();
+        DeferredSpriteMaterial.Update();
 
         // The composite shader works on the space the scene is drawn in, which is the virtual size.
         DeferredCompositeMaterial.SetParameter("ScreenSize", new Vector2(Screen.Width, Screen.Height));
