@@ -1,4 +1,4 @@
-﻿#if OPENGL
+#if OPENGL
 	#define SV_POSITION POSITION
 	#define VS_SHADERMODEL vs_3_0
 	#define PS_SHADERMODEL ps_3_0
@@ -20,6 +20,15 @@ sampler2D LightBufferSampler = sampler_state
 {  
    Texture = <LightBuffer>;  
 };
+
+Texture2D OcclusionBuffer;
+
+sampler2D OcclusionBufferSampler = sampler_state
+{
+   Texture = <OcclusionBuffer>;
+};
+
+float ContactShadowStrength;   // 0 = no contact shadows this frame
 
 float2 ScreenSize;
 float BoxBlurStride;
@@ -60,7 +69,21 @@ float AmbientLight;
 float4 MainPS(VertexShaderOutput input) : COLOR
 {
     float4 color = tex2D(SpriteTextureSampler,input.TextureCoordinates) * input.Color;
-    float4 light = Blur(input.TextureCoordinates) * input.Color;
+
+    // Darken the surface next to objects (the halo that makes them sit on the floor), lit or not.
+    if (ContactShadowStrength > 0.0001)
+    {
+        float occlusion = tex2D(OcclusionBufferSampler, input.TextureCoordinates).r;
+        color.rgb *= 1.0 - occlusion * ContactShadowStrength;
+    }
+
+    // The blur takes 9 samples of the light buffer. It is off by default (stride 0), and then a single
+    // sample gives the same picture.
+    float4 light;
+    if (BoxBlurStride > 0.0001)
+        light = Blur(input.TextureCoordinates) * input.Color;
+    else
+        light = tex2D(LightBufferSampler, input.TextureCoordinates) * input.Color;
 
     float3 toneMapped = light.xyz / (.5 + dot(light.xyz, float3(0.299, 0.587, 0.114)));
     light.xyz = toneMapped;

@@ -409,9 +409,7 @@ public class Core : Game
         DeferredCompositeMaterial.SetParameter("ScreenSize", new Vector2(Screen.Width, Screen.Height));
         DeferredCompositeMaterial.Update();
 
-        ShadowHullMaterial.SetParameter("ShadowFadeStartDistance", .013f);  
-        ShadowHullMaterial.SetParameter("ShadowFadeEndDistance", .13f);
-        ShadowHullMaterial.SetParameter("ShadowIntensity", .85f);
+        // Shadow strength and length are set per frame by DeferredRenderer (ShadowIntensity, ShadowFade).
         ShadowHullMaterial.Update();
 
 

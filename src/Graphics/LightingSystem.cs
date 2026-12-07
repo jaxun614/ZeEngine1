@@ -142,6 +142,10 @@ public sealed class LightingSystem : IDisposable
         Renderer.DrawLights(Lights, ShadowsEnabled ? Casters : null, prepareStencil, view);
         Renderer.Finish();
 
+        // The soft halo around objects' bases. Independent of the lights, so it also shows in the dark.
+        Renderer.DrawContactShadows(ShadowsEnabled ? Casters : null, view);
+        Renderer.Finish();
+
         Renderer.DrawComposite(AmbientColor, AmbientIntensity);
     }
 

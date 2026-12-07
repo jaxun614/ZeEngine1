@@ -7,6 +7,9 @@ namespace ZeEngine.Graphics;
 /// <summary>A closed shape that blocks light. It can move and rotate; the shadow follows.</summary>
 public class ShadowCaster
 {
+    /// <summary>A switched-off caster blocks no light. Cheaper than removing and re-adding it.</summary>
+    public bool Enabled = true;
+
     /// <summary>The position (the center, for the shapes made by the helpers below).</summary>
     public Vector2 Position;
 
@@ -15,6 +18,8 @@ public class ShadowCaster
 
     /// <summary>
     /// At least 2 points that form a closed loop. They are relative to <see cref="Position"/> and unrotated.
+    /// List them in either direction; the renderer sorts out the winding. Two points make a thin wall that
+    /// shadows from both sides.
     /// </summary>
     public List<Vector2> Points = new();
 
