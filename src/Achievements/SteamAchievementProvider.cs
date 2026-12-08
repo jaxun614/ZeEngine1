@@ -1,4 +1,3 @@
-#region Includes
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -8,7 +7,6 @@ using Steamworks;
 #endif
 
 namespace ZeEngine.Achievements;
-#endregion
 
 /// <summary>
 /// Creates the platform providers without the game having to know whether they were compiled in. Steam support

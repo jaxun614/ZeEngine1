@@ -15,6 +15,7 @@ using ZeEngine.Input;
 using ZeEngine.Audio;
 using ZeEngine.Networking;
 using ZeEngine.Saves;
+using ZeEngine.Achievements;
 #endregion
 
 namespace ZeEngine;
@@ -133,7 +134,33 @@ public class Core : Game
     /// </summary>  
     public static Material ShadowHullMaterial { get; private set; }
 
+    /// <summary>
+    /// The achievements: define them once, then call <c>Unlock</c> / <c>AddProgress</c> from gameplay. Saved
+    /// to disk, shown as a popup, and passed on to Steam when a provider is added. See <see cref="AchievementService"/>.
+    /// </summary>
+    public static AchievementService Achievements { get; } = new AchievementService();
+
+    /// <summary>The "Achievement unlocked" popup. Set <c>Enabled</c> to false to turn it off.</summary>
+    public static AchievementToasts AchievementToasts { get; } = new AchievementToasts();
+
     public static NetworkManager Network { get; private set; }
+
+    /// <summary>
+    /// Reads a plain text file that the content project ships with <c>/copy:</c> (JSON, for example), the same way
+    /// the atlas and map loaders do. <paramref name="fileName"/> is relative to the content folder, e.g.
+    /// "data/achievements.json". Returns null when there is no such file.
+    /// </summary>
+    public static string ReadContentText(string fileName)
+    {
+        try
+        {
+            using var stream = TitleContainer.OpenStream(System.IO.Path.Combine(Content.RootDirectory, fileName));
+            using var reader = new System.IO.StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        catch (System.IO.FileNotFoundException) { return null; }
+        catch (System.IO.DirectoryNotFoundException) { return null; }
+    }
     public static LanDiscovery Discovery { get; private set; }
 
     // resize event to notify subscribers when the window is resized
@@ -256,6 +283,8 @@ public class Core : Game
     {
         base.Initialize();
 
+        Achievements.Unlocked += AchievementToasts.Enqueue;
+
         Input = new InputManager();
 
         // Let the game define its input actions (and touch layout) before the saved options are applied,
@@ -346,6 +375,9 @@ public class Core : Game
 
     protected override void UnloadContent()
     {
+        // Write achievement progress and close the platform connections (Steam).
+        Achievements.Dispose();
+
         // Dispose of the audio controller.
         Audio.Dispose();
         Network?.Dispose();
@@ -375,6 +407,11 @@ public class Core : Game
 
         // Update the audio controller.
         Audio.Update();
+
+        // Achievements: pump the platforms (Steam callbacks), save pending progress, advance the popup.
+        double realSeconds = gameTime.ElapsedGameTime.TotalSeconds;
+        Achievements.Update(realSeconds);
+        AchievementToasts.Update(realSeconds);
 
         // if (ExitOnEscape && Input.Keyboard.WasKeyJustPressed(Keys.Escape))
         // {
@@ -439,6 +476,7 @@ public class Core : Game
         SpriteBatch.End();
 
         Input.TouchControls.Draw(SpriteBatch);
+        AchievementToasts.Draw(SpriteBatch, OverlayFont, Pixel, WindowWidth, WindowHeight);
         DrawFps(gameTime);
         
         // Draw debug UI

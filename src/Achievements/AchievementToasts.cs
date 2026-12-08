@@ -1,11 +1,9 @@
-#region Includes
 using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
 namespace ZeEngine.Achievements;
-#endregion
 
 /// <summary>
 /// The "Achievement unlocked" popup. It slides in at the bottom right, stays a few seconds, slides out, and

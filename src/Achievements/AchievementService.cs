@@ -1,4 +1,3 @@
-#region Includes
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -8,7 +7,6 @@ using System.Text.Json;
 using ZeEngine.Saves;
 
 namespace ZeEngine.Achievements;
-#endregion
 
 /// <summary>
 /// Keeps track of what the player has earned. Gameplay code calls <see cref="Unlock"/> or
@@ -71,7 +69,7 @@ public sealed class AchievementService : IDisposable
 
     public IReadOnlyList<IAchievementProvider> Providers => _providers;
 
-#region Defining
+    // ------------------------------------------------------------ Defining
 
     /// <summary>Adds an achievement. Defining the same id again replaces the earlier definition.</summary>
     public AchievementDef Define(AchievementDef def)
@@ -90,11 +88,109 @@ public sealed class AchievementService : IDisposable
     public AchievementDef Define(string id, string title, string description, int goal = 0, bool hidden = false, string steamStat = null) =>
         Define(new AchievementDef(id, title, description, goal, hidden, steamStat));
 
+    // The shape of one entry in a definitions file. Names are matched without regard to case.
+    private sealed class DefinitionEntry
+    {
+        public string Id { get; set; }
+        public string Title { get; set; }
+        public string Description { get; set; }
+        public int Goal { get; set; }
+        public bool Hidden { get; set; }
+        public string SteamStat { get; set; }
+    }
+
+    private sealed class DefinitionFile
+    {
+        public List<DefinitionEntry> Achievements { get; set; } = new();
+    }
+
+    private static readonly JsonSerializerOptions DefinitionOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true
+    };
+
+    /// <summary>
+    /// Defines the achievements listed in a JSON file, so they live in data instead of code:
+    /// <code>
+    /// { "achievements": [
+    ///   { "id": "first_light", "title": "Let There Be Light", "description": "Place your first light." },
+    ///   { "id": "crates", "title": "Demolition", "description": "Break 50 crates.", "goal": 50, "steamStat": "crates_broken" },
+    ///   { "id": "secret", "title": "Hidden", "description": "Find the room.", "hidden": true }
+    /// ] }
+    /// </code>
+    /// Returns how many were defined. A missing or unreadable file is logged and gives 0, never an exception,
+    /// so the game still starts (it just has no achievements).
+    /// </summary>
+    public int LoadDefinitions(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                DefinitionsReport = $"File not found: {path}";
+                Debug.WriteLine(DefinitionsReport);
+                return 0;
+            }
+
+            return LoadDefinitionsFromJson(File.ReadAllText(path));
+        }
+        catch (Exception ex)
+        {
+            DefinitionsReport = $"Could not read '{path}': {ex.Message}";
+            Debug.WriteLine(DefinitionsReport);
+            return 0;
+        }
+    }
+
+    /// <summary>Same as <see cref="LoadDefinitions"/>, from the text of the file.</summary>
+    public int LoadDefinitionsFromJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            DefinitionsReport = "The definitions text is empty.";
+            Debug.WriteLine(DefinitionsReport);
+            return 0;
+        }
+
+        DefinitionFile file;
+        try
+        {
+            file = JsonSerializer.Deserialize<DefinitionFile>(json, DefinitionOptions);
+        }
+        catch (JsonException ex)
+        {
+            DefinitionsReport = $"The definitions are not valid JSON: {ex.Message}";
+            Debug.WriteLine(DefinitionsReport);
+            return 0;
+        }
+
+        int count = 0;
+        foreach (var entry in file?.Achievements ?? new List<DefinitionEntry>())
+        {
+            if (entry == null || string.IsNullOrWhiteSpace(entry.Id))
+            {
+                Debug.WriteLine("Skipped an achievement without an id.");
+                continue;
+            }
+
+            Define(entry.Id, entry.Title, entry.Description, entry.Goal, entry.Hidden, entry.SteamStat);
+            count++;
+        }
+
+        DefinitionsReport = count > 0
+            ? $"{count} achievements defined."
+            : "The text is valid JSON but has no entries under \"achievements\".";
+        return count;
+    }
+
+    /// <summary>What the last <see cref="LoadDefinitions"/> / <see cref="LoadDefinitionsFromJson"/> did, in words (for a screen or a log).</summary>
+    public string DefinitionsReport { get; private set; } = "Nothing has been loaded yet.";
+
     public AchievementDef Get(string id) => _defs.TryGetValue(id ?? "", out var def) ? def : null;
 
-#endregion
-
-#region Earning
+    // ------------------------------------------------------------ Earning
 
     /// <summary>Earns an achievement. Returns true only the first time; later calls do nothing.</summary>
     public bool Unlock(string id) => UnlockInternal(id, notify: true, sendToProviders: true);
@@ -133,9 +229,8 @@ public sealed class AchievementService : IDisposable
         _saveDirty = true;
         _progressToSend.Add(id);
     }
-#endregion
 
-#region Asking
+    // ------------------------------------------------------------ Asking
 
     public bool IsUnlocked(string id)
     {
@@ -159,9 +254,8 @@ public sealed class AchievementService : IDisposable
     }
 
     public int UnlockedCount => _order.Count(d => IsUnlocked(d.Id));
-#endregion
 
-#region Platforms
+    // ------------------------------------------------------------ Platforms
 
     /// <summary>
     /// Adds a platform. It is brought level with the local state as soon as it is ready (right away when it
@@ -200,9 +294,8 @@ public sealed class AchievementService : IDisposable
             Debug.WriteLine($"Achievement provider '{provider.Name}' failed to sync: {ex.Message}");
         }
     }
-#endregion
 
-#region  Frame + saving
+    // ------------------------------------------------------------ Frame + saving
 
     /// <summary>Call once a frame (Core does). Pumps the providers and writes pending progress now and then.</summary>
     public void Update(double elapsedSeconds)
@@ -245,6 +338,37 @@ public sealed class AchievementService : IDisposable
         if (_saveDirty) Save();
     }
 
+    /// <summary>
+    /// Replaces what is earned with the state in a save file's text (the format of achievements.json), without
+    /// popups and without telling the platforms. For trying out screens with sample progress. Returns how many
+    /// entries it took. Bad text changes nothing and gives 0.
+    /// </summary>
+    public int ImportState(string json)
+    {
+        SaveFile file;
+        try
+        {
+            file = JsonSerializer.Deserialize<SaveFile>(json ?? "", JsonOptions);
+        }
+        catch (JsonException ex)
+        {
+            Debug.WriteLine($"Could not import achievement state: {ex.Message}");
+            return 0;
+        }
+
+        if (file?.Achievements == null) return 0;
+
+        EnsureLoaded();   // so the file on disk is not read over this afterwards
+        _state.Clear();
+        _progressToSend.Clear();
+
+        foreach (var pair in file.Achievements)
+            if (pair.Value != null) _state[pair.Key] = pair.Value;
+
+        Save();
+        return _state.Count;
+    }
+
     /// <summary>Forgets everything earned (here, not on the platforms). For testing.</summary>
     public void ResetAll()
     {
@@ -265,9 +389,8 @@ public sealed class AchievementService : IDisposable
 
         _providers.Clear();
     }
-#endregion
 
-#region Internals
+    // ------------------------------------------------------------ Internals
 
     private bool TryGet(string id, out AchievementDef def)
     {
@@ -360,6 +483,4 @@ public sealed class AchievementService : IDisposable
             _saveDirty = true;   // try again next flush
         }
     }
-#endregion
-
 }

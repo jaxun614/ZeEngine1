@@ -11,6 +11,19 @@
       <PrivateAssets>All</PrivateAssets>
     </PackageReference>
   </ItemGroup>
+  <!--
+    Optional Steam achievements. Build with:  dotnet build -p:UseSteam=true
+    (or set <UseSteam>true</UseSteam> in your game's Directory.Build.props). Everything Steam is behind the
+    STEAMWORKS symbol, so without this the engine does not need the package at all.
+    You also need steam_api64.dll (Windows) / libsteam_api.so (Linux) / libsteam_api.dylib (macOS) from the
+    Steamworks SDK next to the game's executable.
+  -->
+  <PropertyGroup Condition="'$(UseSteam)' == 'true'">
+    <DefineConstants>$(DefineConstants);STEAMWORKS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UseSteam)' == 'true'">
+    <PackageReference Include="Steamworks.NET" Version="2024.8.0" />
+  </ItemGroup>
   <ItemGroup>
     <!-- The test project lives in a subfolder; don't compile its files into the engine. -->
     <Compile Remove="ZeEngine.Tests/**" />
