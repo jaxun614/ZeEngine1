@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using ZeEngine.Saves;
+using Microsoft.Xna.Framework.Graphics;
 
 namespace ZeEngine.Achievements;
 
@@ -85,8 +86,8 @@ public sealed class AchievementService : IDisposable
         return def;
     }
 
-    public AchievementDef Define(string id, string title, string description, int goal = 0, bool hidden = false, string steamStat = null) =>
-        Define(new AchievementDef(id, title, description, goal, hidden, steamStat));
+    public AchievementDef Define(string id, string title, string description, Texture2D icon, int goal = 0, bool hidden = false, string steamStat = null) =>
+        Define(new AchievementDef(id, title, description, icon, goal, hidden, steamStat));
 
     // The shape of one entry in a definitions file. Names are matched without regard to case.
     private sealed class DefinitionEntry
@@ -94,6 +95,7 @@ public sealed class AchievementService : IDisposable
         public string Id { get; set; }
         public string Title { get; set; }
         public string Description { get; set; }
+        public Texture2D Icon { get; set; }
         public int Goal { get; set; }
         public bool Hidden { get; set; }
         public string SteamStat { get; set; }
@@ -175,7 +177,7 @@ public sealed class AchievementService : IDisposable
                 continue;
             }
 
-            Define(entry.Id, entry.Title, entry.Description, entry.Goal, entry.Hidden, entry.SteamStat);
+            Define(entry.Id, entry.Title, entry.Description, entry.Icon, entry.Goal, entry.Hidden, entry.SteamStat);
             count++;
         }
 

@@ -1,3 +1,4 @@
+using Microsoft.Xna.Framework.Graphics;
 namespace ZeEngine.Achievements;
 
 /// <summary>
@@ -11,6 +12,8 @@ public sealed class AchievementDef
 
     public string Title { get; }
     public string Description { get; }
+
+    public Texture2D Icon { get; }
 
     /// <summary>
     /// How much progress earns it (50 for "break 50 crates"). 0 or 1 means it is earned in one step with
@@ -31,12 +34,13 @@ public sealed class AchievementDef
     /// <summary>True when it takes more than one step.</summary>
     public bool HasProgress => Goal > 1;
 
-    public AchievementDef(string id, string title, string description, int goal = 0, bool hidden = false, string steamStat = null)
+    public AchievementDef(string id, string title, string description, Texture2D icon, int goal = 0, bool hidden = false, string steamStat = null)
     {
         if (string.IsNullOrWhiteSpace(id)) throw new System.ArgumentException("An achievement needs an id.", nameof(id));
         Id = id;
         Title = title ?? id;
         Description = description ?? "";
+        Icon = icon;
         Goal = goal < 0 ? 0 : goal;
         Hidden = hidden;
         SteamStat = steamStat;
