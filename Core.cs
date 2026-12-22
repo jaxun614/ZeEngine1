@@ -145,6 +145,8 @@ public class Core : Game
 
     public static NetworkManager Network { get; private set; }
 
+    public static bool ShowInputDebug { get; set; }
+
     /// <summary>
     /// Reads a plain text file that the content project ships with <c>/copy:</c> (JSON, for example), the same way
     /// the atlas and map loaders do. <paramref name="fileName"/> is relative to the content folder, e.g.
@@ -225,58 +227,108 @@ public class Core : Game
     /// <param name="width">The initial width, in pixels, of the game window.</param>
     /// <param name="height">The initial height, in pixels, of the game window.</param>
     /// <param name="fullScreen">Indicates if the game should start in fullscreen mode.</param>
+    // public Core(string title, int width, int height, bool fullScreen)
+    // {
+    //     // Ensure that multiple cores are not created.
+    //     if (s_instance != null)
+    //     {
+    //         throw new InvalidOperationException($"Only a single Core instance can be created");
+    //     }
+
+    //     // Store reference to engine for global member access.
+    //     s_instance = this;
+
+    //     // Saves and options live in a folder named after the game. Override SaveManager.GameName in your
+    //     // game's constructor if you want a different folder name.
+    //     SaveManager.GameName = SanitizeFolderName(title);
+
+    //     // Create a new graphics device manager.
+    //     Graphics = new GraphicsDeviceManager(this);
+
+    //     // Set the graphics defaults.
+    //     Graphics.PreferredBackBufferWidth = width;
+    //     Graphics.PreferredBackBufferHeight = height;
+    //     Graphics.IsFullScreen = fullScreen;
+
+    //     // Apply the graphic presentation changes.
+    //     Graphics.ApplyChanges();
+
+    //     Screen.Refresh(width, height);
+
+    //     // Set the window title.
+    //     Window.Title = title;
+
+    //     // Set the core's content manager to a reference of the base Game's
+    //     // content manager.
+    //     Content = base.Content;
+
+    //     // Set the root directory for content.
+    //     Content.RootDirectory = "Content";
+
+    //     // Set the core's shared content manager, pointing to the SharedContent folder.
+    //     SharedContent = new ContentManager(Services, "SharedContent");
+
+    //     // Mouse is visible by default.
+    //     IsMouseVisible = true;
+
+    //     ExitOnEscape = true;
+
+    //     // Resizable windows only exist on desktop.
+    //     // Resizable windows only exist on desktop.
+    //     if (!IsMobile) Window.AllowUserResizing = true;
+
+    //     // On desktop the player drags the window; on a phone the screen turns. Either way the back buffer has to
+    //     // follow the size of the window.
+    //     Window.ClientSizeChanged += OnClientSizeChanged;
+
+    //     if (IsMobile)
+    //     {
+    //         var display = GraphicsAdapter.DefaultAdapter.CurrentDisplayMode;
+    //         width = display.Width;
+    //         height = display.Height;
+    //         fullScreen = true;
+    //     }
+    // }
     public Core(string title, int width, int height, bool fullScreen)
     {
-        // Ensure that multiple cores are not created.
         if (s_instance != null)
-        {
-            throw new InvalidOperationException($"Only a single Core instance can be created");
-        }
+            throw new InvalidOperationException("Only a single Core instance can be created");
 
-        // Store reference to engine for global member access.
         s_instance = this;
-
-        // Saves and options live in a folder named after the game. Override SaveManager.GameName in your
-        // game's constructor if you want a different folder name.
         SaveManager.GameName = SanitizeFolderName(title);
 
-        // Create a new graphics device manager.
         Graphics = new GraphicsDeviceManager(this);
 
-        // Set the graphics defaults.
+        // On mobile, ignore the requested size and use the device's screen.
+        if (IsMobile)
+        {
+            var display = GraphicsAdapter.DefaultAdapter.CurrentDisplayMode;
+            width = display.Width;
+            height = display.Height;
+            fullScreen = true;
+
+            Graphics.SupportedOrientations =
+                DisplayOrientation.LandscapeLeft | DisplayOrientation.LandscapeRight;
+            // Use DisplayOrientation.Portrait for a portrait game.
+        }
+
         Graphics.PreferredBackBufferWidth = width;
         Graphics.PreferredBackBufferHeight = height;
         Graphics.IsFullScreen = fullScreen;
-
-        // Apply the graphic presentation changes.
         Graphics.ApplyChanges();
 
         Screen.Refresh(width, height);
 
-        // Set the window title.
         Window.Title = title;
-
-        // Set the core's content manager to a reference of the base Game's
-        // content manager.
         Content = base.Content;
-
-        // Set the root directory for content.
         Content.RootDirectory = "Content";
-
-        // Set the core's shared content manager, pointing to the SharedContent folder.
         SharedContent = new ContentManager(Services, "SharedContent");
 
-        // Mouse is visible by default.
         IsMouseVisible = true;
-
         ExitOnEscape = true;
 
-        // Resizable windows only exist on desktop.
-        if (!IsMobile)
-        {
-            Window.AllowUserResizing = true;
-            Window.ClientSizeChanged += OnClientSizeChanged;
-        }
+        if (!IsMobile) Window.AllowUserResizing = true;
+        Window.ClientSizeChanged += OnClientSizeChanged;
     }
 
     protected override void Initialize()
@@ -477,6 +529,7 @@ public class Core : Game
 
         Input.TouchControls.Draw(SpriteBatch);
         AchievementToasts.Draw(SpriteBatch, OverlayFont, Pixel, WindowWidth, WindowHeight);
+        if (ShowInputDebug) InputDebugOverlay.Draw(SpriteBatch, OverlayFont, Pixel, (int)gameTime.TotalGameTime.TotalMilliseconds);
         DrawFps(gameTime);
         
         // Draw debug UI
@@ -601,8 +654,10 @@ public class Core : Game
         return title.Trim();
     }
 
+
     public static int MinWidth { get; set; } = 540;   // 2x the 270x180 design space
     public static int MinHeight { get; set; } = 360;
+    
 
     private void OnClientSizeChanged(object sender, EventArgs e)
     {
@@ -612,8 +667,11 @@ public class Core : Game
         int h = Window.ClientBounds.Height;
         if (w == 0 || h == 0) return; // minimized
 
-        w = Math.Max(w, MinWidth);    // MonoGame has no minimum window size, so enforce one
-        h = Math.Max(h, MinHeight);
+        if (!IsMobile)
+        {
+            w = Math.Max(w, MinWidth);    // MonoGame has no minimum window size, so enforce one
+            h = Math.Max(h, MinHeight);
+        }
 
         _resizing = true;
         try
@@ -631,6 +689,7 @@ public class Core : Game
 
         Resized?.Invoke(w, h);
     }
+
 
     private static void TransitionScene()
     {

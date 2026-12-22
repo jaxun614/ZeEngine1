@@ -19,8 +19,8 @@ public sealed class AchievementTests : IDisposable
     private AchievementService Make(string file = "achievements.json")
     {
         var service = new AchievementService(Path.Combine(_dir, file));
-        service.Define("a", "A", "first");
-        service.Define("crates", "Crates", "break 3", goal: 3);
+        service.Define("a", "A", "first", null);
+        service.Define("crates", "Crates", "break 3", null, goal: 3);
         return service;
     }
 

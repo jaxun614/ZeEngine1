@@ -182,15 +182,26 @@ public class DeferredRenderer : IDisposable
         };
 
         // Where halos overlap (neighbouring walls) the darker one wins, instead of adding up to black.
-        _maxBlendState = new BlendState
-        {
-            ColorBlendFunction = BlendFunction.Max,
-            AlphaBlendFunction = BlendFunction.Max,
-            ColorSourceBlend = Blend.One,
-            ColorDestinationBlend = Blend.One,
-            AlphaSourceBlend = Blend.One,
-            AlphaDestinationBlend = Blend.One
-        };
+        // BlendFunction.Max is not available on every mobile GPU (MonoGame throws when it is applied), so there
+        // the overlap uses "screen" blending instead: result = src + dest * (1 - src). It also never goes past
+        // full strength and looks almost the same, only a little darker where two halos cross.
+        _maxBlendState = Core.IsMobile
+            ? new BlendState
+            {
+                ColorSourceBlend = Blend.One,
+                ColorDestinationBlend = Blend.InverseSourceColor,
+                AlphaSourceBlend = Blend.One,
+                AlphaDestinationBlend = Blend.InverseSourceAlpha
+            }
+            : new BlendState
+            {
+                ColorBlendFunction = BlendFunction.Max,
+                AlphaBlendFunction = BlendFunction.Max,
+                ColorSourceBlend = Blend.One,
+                ColorDestinationBlend = Blend.One,
+                AlphaSourceBlend = Blend.One,
+                AlphaDestinationBlend = Blend.One
+            };
 
         _fillEffect = new BasicEffect(Core.GraphicsDevice) { VertexColorEnabled = true };
         _edgeGradient = CreateFalloffTexture(64, 1, radial: false);
@@ -254,13 +265,39 @@ public class DeferredRenderer : IDisposable
 
     // ------------------------------------------------------------ Passes
 
-    /// <summary>Everything drawn after this goes to the color buffer (COLOR0) and the normal buffer (COLOR1).</summary>
+    /// <summary>
+    /// True: the world is drawn once and the sprite shader writes the color buffer and the normal buffer at the
+    /// same time (multiple render targets). False: the world is drawn twice, once into each buffer, which works on
+    /// every GPU. Default: true on desktop, false on Android and iOS, where multiple render targets are not
+    /// available on all devices. See <see cref="LightingSystem.Render"/>.
+    /// </summary>
+    public bool UseMultipleRenderTargets { get; set; } = !Core.IsMobile;
+
+    /// <summary>
+    /// Starts the geometry phase. Everything drawn after this goes to the color buffer, and also to the normal
+    /// buffer when <see cref="UseMultipleRenderTargets"/> is true. Otherwise call <see cref="StartNormalPhase"/>
+    /// afterwards and draw the world again.
+    /// </summary>
     public void StartColorPhase()
     {
         // Remember where we were drawing (the virtual screen, normally) so Finish can go back there.
         _previousTargets = Core.GraphicsDevice.GetRenderTargets();
 
-        Core.GraphicsDevice.SetRenderTargets(new RenderTargetBinding(ColorBuffer), new RenderTargetBinding(NormalBuffer));
+        if (UseMultipleRenderTargets)
+            Core.GraphicsDevice.SetRenderTargets(new RenderTargetBinding(ColorBuffer), new RenderTargetBinding(NormalBuffer));
+        else
+            Core.GraphicsDevice.SetRenderTarget(ColorBuffer);
+
+        Core.GraphicsDevice.Clear(Color.Transparent);
+    }
+
+    /// <summary>
+    /// Second geometry phase, only used when <see cref="UseMultipleRenderTargets"/> is false: everything drawn
+    /// after this goes to the normal buffer. Does not change where <see cref="Finish"/> returns to.
+    /// </summary>
+    public void StartNormalPhase()
+    {
+        Core.GraphicsDevice.SetRenderTarget(NormalBuffer);
         Core.GraphicsDevice.Clear(Color.Transparent);
     }
 

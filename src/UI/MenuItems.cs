@@ -44,6 +44,8 @@ public abstract class MenuItem
     public virtual bool SetFraction(float fraction) => false;
 }
 
+#region Concrete menu item types
+
 /// <summary>A section title. Not selectable.</summary>
 public sealed class MenuHeader : MenuItem
 {
@@ -223,3 +225,27 @@ public sealed class MenuKeyBind : MenuItem
     // Menu starts the listening; nothing to do here.
     public override bool OnActivate() => false;
 }
+
+
+
+// A menu Item that shows a regtangular box with placeholder text in it. When the user selects it, 
+// they can type in text. The text is stored in a string variable that is passed in to the constructor.
+public sealed class MenuTextBox : MenuItem
+{
+    private readonly Func<string> _get; // Function to get the current text value
+    private readonly Action<string> _set; // Function to set the new text value
+
+    // 
+    public MenuTextBox(string label, Func<string> get, Action<string> set)
+    {
+        Label = label;
+        _get = get;
+        _set = set;
+    }
+
+    public override string ValueText => _get();
+
+    public void SetText(string text) => _set(text);
+}
+
+#endregion

@@ -39,13 +39,20 @@ struct HullOutput
 	float2 PixelPosition : TEXCOORD1;        // screen pixels, for the dither pattern
 };
 
-// Bayer 4x4 values normalized
-static const float bayer4x4[16] = {
-    0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
-   12.0/16.0,  4.0/16.0, 14.0/16.0,  6.0/16.0,
-    3.0/16.0, 11.0/16.0,  1.0/16.0,  9.0/16.0,
-   15.0/16.0,  7.0/16.0, 13.0/16.0,  5.0/16.0
-};
+// Bayer 4x4 threshold (0..15 over 16) worked out with arithmetic. Indexing a constant array with a computed
+// index is not allowed in GLSL ES pixel shaders, which is what mobile GPUs run, so no array is used here.
+// The 2x2 Bayer matrix is [0 2; 3 1], and the 4x4 one is 4 * M2(low bits) + M2(high bits).
+float Bayer2(float2 c)
+{
+    return 2.0 * c.x + 3.0 * c.y - 4.0 * c.x * c.y;
+}
+
+float Bayer4(float2 cell)
+{
+    float2 low = fmod(cell, 2.0);
+    float2 high = floor(cell * 0.5);
+    return (4.0 * Bayer2(low) + Bayer2(high)) / 16.0;
+}
 
 float2 UnpackVector2FromColor_SNorm(float4 color)
 {
@@ -119,8 +126,7 @@ float4 MainPS(HullOutput input) : COLOR
     if (strength < 0.999)
     {
         float2 cell = fmod(abs(floor(input.PixelPosition)), 4.0);
-        int idx = (int)cell.x + (int)cell.y * 4;
-        if (bayer4x4[idx] >= strength)
+        if (Bayer4(cell) >= strength)
             clip(-1);
     }
 

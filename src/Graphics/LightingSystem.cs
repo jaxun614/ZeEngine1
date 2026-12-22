@@ -38,6 +38,10 @@ public sealed class LightingSystem : IDisposable
     // True while the geometry callback runs for a lit frame. With lighting off, BeginSprites draws plain.
     private bool _drawingLitGeometry;
 
+    // Which technique of the sprite shader BeginSprites uses: one that writes both buffers, or just one of them.
+    private enum GeometryPass { Both, Color, Normal }
+    private GeometryPass _pass = GeometryPass.Both;
+
     /// <summary>The renderer doing the work. Use it for the debug view and for settings like soft shadows.</summary>
     public DeferredRenderer Renderer { get; }
 
@@ -58,6 +62,13 @@ public sealed class LightingSystem : IDisposable
 
     /// <summary>When false, no light casts shadows (casters are ignored). Lights are unaffected otherwise.</summary>
     public bool ShadowsEnabled { get; set; } = true;
+
+    /// <summary>
+    /// The exception text from the first lit frame that failed, or null. When a lit frame throws (a GPU feature the
+    /// device lacks, for example) the system logs it, switches itself to drawing the world unlit from then on, and
+    /// keeps the game running. Show this on screen to find out what went wrong on a device you cannot attach to.
+    /// </summary>
+    public string LastError { get; private set; }
 
     /// <summary>Creates a lighting system with its own renderer. Needs the graphics device, so create it in a scene's Initialize or later.</summary>
     public LightingSystem() : this(new DeferredRenderer(), ownsRenderer: true) { }
@@ -103,6 +114,15 @@ public sealed class LightingSystem : IDisposable
         var material = Core.DeferredSpriteMaterial;
         material.SetParameter("NormalMap", normalMap ?? Core.FlatNormalMap);
 
+        // Set every time: reloading the shader resets it to the first technique.
+        string technique = _pass switch
+        {
+            GeometryPass.Color => "DeferredSpriteColor",
+            GeometryPass.Normal => "DeferredSpriteNormal",
+            _ => "DeferredSprite"
+        };
+        material.Effect.CurrentTechnique = material.Effect.Techniques[technique];
+
         // Opaque: the two render targets must receive the exact values the shader wrote, not a blend of
         // them with what was there. The shader cuts out transparent pixels itself.
         // SpriteBatch only sets the sampler for the sprite's own texture (slot 0). The normal map is slot 1,
@@ -120,23 +140,72 @@ public sealed class LightingSystem : IDisposable
     /// Draws one lit frame onto the current render target (the virtual screen, normally).
     /// </summary>
     /// <param name="view">The camera's view matrix (<c>Camera2D.GetViewMatrix()</c>), or null if lights and casters are in screen space.</param>
-    /// <param name="drawGeometry">Draws the lit world; see <see cref="BeginSprites"/>.</param>
+    /// <param name="drawGeometry">
+    /// Draws the lit world; see <see cref="BeginSprites"/>. Where multiple render targets are not used
+    /// (<see cref="DeferredRenderer.UseMultipleRenderTargets"/> is false, the default on mobile) it is called twice
+    /// per frame, so it should only draw.
+    /// </param>
     /// <param name="prepareStencil">Optional, see <see cref="DeferredRenderer.DrawLights"/>.</param>
     public void Render(Matrix? view, Action drawGeometry, Action<BlendState, DepthStencilState> prepareStencil = null)
     {
         if (drawGeometry == null) throw new ArgumentNullException(nameof(drawGeometry));
 
-        if (!Enabled)
+        if (!Enabled || LastError != null)
         {
-            // Lighting off: draw the world straight to the screen, fully lit.
+            // Lighting off (or it failed on this device): draw the world straight to the screen, fully lit.
             drawGeometry();
             return;
         }
 
+        try
+        {
+            RenderLit(view, drawGeometry, prepareStencil);
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.ToString();
+            Console.WriteLine("[Lighting] Lit frame failed, drawing unlit from now on: " + LastError);
+
+            _drawingLitGeometry = false;
+            _pass = GeometryPass.Both;
+
+            // Put the graphics device back in a usable state: the right render target, and no half-finished batch.
+            try { Renderer.Finish(); } catch { }
+            try { Core.SpriteBatch.End(); } catch { }
+
+            drawGeometry();
+        }
+    }
+
+    private void RenderLit(Matrix? view, Action drawGeometry, Action<BlendState, DepthStencilState> prepareStencil)
+    {
         Renderer.StartColorPhase();
         _drawingLitGeometry = true;
-        try { drawGeometry(); }
-        finally { _drawingLitGeometry = false; }
+        try
+        {
+            if (Renderer.UseMultipleRenderTargets)
+            {
+                // One draw fills both buffers.
+                _pass = GeometryPass.Both;
+                drawGeometry();
+            }
+            else
+            {
+                // No multiple render targets (mobile): draw the world twice, so drawGeometry runs twice per frame
+                // and must only draw, not change the game's state.
+                _pass = GeometryPass.Color;
+                drawGeometry();
+
+                Renderer.StartNormalPhase();
+                _pass = GeometryPass.Normal;
+                drawGeometry();
+            }
+        }
+        finally
+        {
+            _drawingLitGeometry = false;
+            _pass = GeometryPass.Both;
+        }
         Renderer.Finish();
 
         Renderer.DrawLights(Lights, ShadowsEnabled ? Casters : null, prepareStencil, view);
